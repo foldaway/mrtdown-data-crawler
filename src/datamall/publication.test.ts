@@ -22,9 +22,17 @@ function bucket() {
   const objects = new Map<string, unknown>();
   const api = {
     head: vi.fn(async (key: string) => objects.has(key)),
-    get: vi.fn(async (key: string) =>
-      objects.has(key) ? { body: objects.get(key) } : null,
-    ),
+    get: vi.fn(async (key: string) => {
+      const value = objects.get(key);
+      return value === undefined
+        ? null
+        : {
+            body:
+              typeof value === 'string'
+                ? new TextEncoder().encode(value)
+                : value,
+          };
+    }),
     put: vi.fn(
       async (key: string, value: unknown, options?: { onlyIf?: unknown }) => {
         if (options?.onlyIf && objects.has(key)) return null;
@@ -47,7 +55,7 @@ function bucket() {
   return { objects, api, r2: api as unknown as Bucket };
 }
 describe('public GTFS handoff', () => {
-  it('publishes an attributed immutable schedule receipt and sends one notification per hash', async () => {
+  it('publishes immutable acquisition receipts and dispatches every same-byte acquisition', async () => {
     const archive = bucket();
     const publicBucket = bucket();
     archive.objects.set(capture.archive_ref, new Uint8Array([80, 75, 3, 4]));
@@ -63,7 +71,7 @@ describe('public GTFS handoff', () => {
     await flushScheduleNotifications(archive.r2, 'dummy', request);
     expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
       event_type: 'gtfs_capture',
-      client_payload: { capture_key: key },
+      client_payload: { capture_key: 'captures/schedule/observations/c.json' },
     });
     await publishCapture(
       { ...capture, capture_id: 'later', retrieved_at: '2026-10-13T00:00:00Z' },
@@ -71,7 +79,20 @@ describe('public GTFS handoff', () => {
       publicBucket.r2,
     );
     await flushScheduleNotifications(archive.r2, 'dummy', request);
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual({
+      event_type: 'gtfs_capture',
+      client_payload: {
+        capture_key: 'captures/schedule/observations/later.json',
+      },
+    });
+    expect(
+      JSON.parse(
+        String(
+          publicBucket.objects.get('captures/schedule/observations/later.json'),
+        ),
+      ).retrieved_at,
+    ).toBe('2026-10-13T00:00:00Z');
     expect(JSON.parse(String(publicBucket.objects.get(key)))).toEqual(receipt);
   });
   it('retains failed notifications for retry and never notifies for partial publication', async () => {
@@ -102,9 +123,11 @@ describe('public GTFS handoff', () => {
       dispatched: 0,
       failed: 1,
     });
-    expect(archive.objects.has(`notifications/pending/${hash}.json`)).toBe(
-      true,
-    );
+    expect(
+      archive.objects.has(
+        `notifications/pending/${hash}-${capture.capture_id}.json`,
+      ),
+    ).toBe(true);
     await flushScheduleNotifications(archive.r2, 'dummy', request);
     expect(JSON.parse(logs.mock.lastCall?.[0])).toMatchObject({
       event: 'schedule_notifications_result',
@@ -112,10 +135,37 @@ describe('public GTFS handoff', () => {
       dispatched: 1,
       failed: 0,
     });
-    expect(archive.objects.has(`notifications/pending/${hash}.json`)).toBe(
-      false,
-    );
+    expect(
+      archive.objects.has(
+        `notifications/pending/${hash}-${capture.capture_id}.json`,
+      ),
+    ).toBe(false);
     logs.mockRestore();
+  });
+  it('holds an acquisition if its immutable observation identity is already in use', async () => {
+    const archive = bucket();
+    const publicBucket = bucket();
+    archive.objects.set(capture.archive_ref, new Uint8Array([80, 75, 3, 4]));
+    await publishCapture(capture, archive.r2, publicBucket.r2);
+    await expect(
+      publishCapture(
+        { ...capture, retrieved_at: '2026-10-13T00:00:00Z' },
+        archive.r2,
+        publicBucket.r2,
+      ),
+    ).rejects.toThrow('observation receipt differs');
+    expect(
+      archive.objects.has(
+        `notifications/pending/${hash}-${capture.capture_id}.json`,
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(
+        String(
+          publicBucket.objects.get('captures/schedule/observations/c.json'),
+        ),
+      ).retrieved_at,
+    ).toBe(capture.retrieved_at);
   });
   it('does not publish arbitrary datasets or trigger canonical ingestion for realtime files', async () => {
     const archive = bucket();

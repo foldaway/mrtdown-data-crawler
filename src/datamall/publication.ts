@@ -27,6 +27,7 @@ export async function publishCapture(
   const extension = kind === 'schedule' ? 'zip' : 'pb';
   if (
     !/^[a-f0-9]{64}$/.test(capture.sha256) ||
+    !/^[a-zA-Z0-9-]{1,128}$/.test(capture.capture_id) ||
     capture.archive_ref !== `blobs/${kind}/${capture.sha256}.${extension}`
   ) {
     throw new Error('Unexpected GTFS archive identity');
@@ -54,16 +55,41 @@ export async function publishCapture(
       onlyIf: { etagDoesNotMatch: '*' },
     });
   }
+  const observationKey = `captures/schedule/observations/${capture.capture_id}.json`;
+  if (kind === 'schedule') {
+    const observation = JSON.stringify({
+      ...capture,
+      rights_status: 'redistribution_permitted',
+      licence_reference: licence,
+      attribution: `Contains information from ${endpoint} accessed on ${capture.retrieved_at} from LTA DataMall, under the Singapore Open Data Licence version 1.0 (${licence}).`,
+    });
+    if (!(await publicBucket.head(observationKey))) {
+      await publicBucket.put(observationKey, observation, {
+        httpMetadata: { contentType: 'application/json' },
+        onlyIf: { etagDoesNotMatch: '*' },
+      });
+    }
+    const stored = await publicBucket.get(observationKey);
+    if (
+      !stored ||
+      !(stored.body instanceof Uint8Array) ||
+      new TextDecoder().decode(stored.body) !== observation
+    )
+      throw new Error(
+        'Acquisition observation receipt differs from this capture',
+      );
+  }
   // Conspicuous human-readable attribution, separate from immutable machine records.
   await publicBucket.put('index.html', notice, {
     httpMetadata: { contentType: 'text/html; charset=utf-8' },
   });
   if (kind === 'schedule') {
-    const sentKey = `notifications/sent/${capture.sha256}.json`;
+    const notificationId = `${capture.sha256}-${capture.capture_id}`;
+    const sentKey = `notifications/sent/${notificationId}.json`;
     if (!(await archive.head(sentKey))) {
       await archive.put(
-        `notifications/pending/${capture.sha256}.json`,
-        JSON.stringify({ capture_key: captureKey }),
+        `notifications/pending/${notificationId}.json`,
+        JSON.stringify({ capture_key: observationKey }),
       );
     }
   }
@@ -83,18 +109,28 @@ export async function flushScheduleNotifications(
   let dispatched = 0;
   let alreadySent = 0;
   for (const object of pending.objects) {
-    const hash = object.key
+    const notificationId = object.key
       .slice('notifications/pending/'.length)
       .replace(/\.json$/, '');
-    if (!/^[a-f0-9]{64}$/.test(hash))
+    if (!/^[a-f0-9]{64}(?:-[a-zA-Z0-9-]{1,128})?$/.test(notificationId))
       throw new Error('Invalid notification key');
-    const sentKey = `notifications/sent/${hash}.json`;
+    const sentKey = `notifications/sent/${notificationId}.json`;
     if (await archive.head(sentKey)) {
       await archive.delete(object.key);
       alreadySent++;
       continue;
     }
     try {
+      const pending = await archive.get(object.key);
+      if (!pending) throw new Error('Pending notification is missing');
+      if (!(pending.body instanceof Uint8Array))
+        throw new Error('Unexpected pending notification body');
+      const payload = JSON.parse(new TextDecoder().decode(pending.body));
+      const expectedKey = notificationId.includes('-')
+        ? `captures/schedule/observations/${notificationId.slice(65)}.json`
+        : `captures/schedule/${notificationId}.json`;
+      if (payload.capture_key !== expectedKey)
+        throw new Error('Pending notification identity does not match its key');
       const response = await fetcher(
         'https://api.github.com/repos/foldaway/mrtdown-data/dispatches',
         {
@@ -107,7 +143,7 @@ export async function flushScheduleNotifications(
           },
           body: JSON.stringify({
             event_type: 'gtfs_capture',
-            client_payload: { capture_key: `captures/schedule/${hash}.json` },
+            client_payload: { capture_key: expectedKey },
           }),
           redirect: 'error',
           signal: AbortSignal.timeout(30_000),
@@ -116,10 +152,7 @@ export async function flushScheduleNotifications(
       await response.body?.cancel();
       if (!response.ok) throw new Error('GitHub notification failed');
       // At-least-once delivery: a crash after dispatch can repeat an inspection safely.
-      await archive.put(
-        sentKey,
-        JSON.stringify({ capture_key: `captures/schedule/${hash}.json` }),
-      );
+      await archive.put(sentKey, JSON.stringify({ capture_key: expectedKey }));
       await archive.delete(object.key);
       dispatched++;
     } catch {
