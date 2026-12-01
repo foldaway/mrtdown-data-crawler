@@ -79,7 +79,9 @@ export async function flushScheduleNotifications(
     prefix: 'notifications/pending/',
     limit: 20,
   });
-  let failed = false;
+  let failures = 0;
+  let dispatched = 0;
+  let alreadySent = 0;
   for (const object of pending.objects) {
     const hash = object.key
       .slice('notifications/pending/'.length)
@@ -89,6 +91,7 @@ export async function flushScheduleNotifications(
     const sentKey = `notifications/sent/${hash}.json`;
     if (await archive.head(sentKey)) {
       await archive.delete(object.key);
+      alreadySent++;
       continue;
     }
     try {
@@ -118,9 +121,20 @@ export async function flushScheduleNotifications(
         JSON.stringify({ capture_key: `captures/schedule/${hash}.json` }),
       );
       await archive.delete(object.key);
+      dispatched++;
     } catch {
-      failed = true;
+      failures++;
     }
   }
-  if (failed) throw new Error('One or more schedule notifications failed');
+  console.log(
+    JSON.stringify({
+      event: 'schedule_notifications_result',
+      pending: pending.objects.length,
+      dispatched,
+      already_sent: alreadySent,
+      failed: failures,
+    }),
+  );
+  if (failures > 0)
+    throw new Error('One or more schedule notifications failed');
 }

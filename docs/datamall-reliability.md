@@ -29,5 +29,12 @@ runs before deleting orphans, and coordinate cleanup with readers. Do not add a
 blanket lifecycle rule that expires shared blobs independently of records.
 
 Process health is not acquisition health. Logs include successful capture id,
-hash and byte length; failures include feed kind only. No persistent error
+hash and byte length; failures include feed kind and stage. No persistent error
 status or live provider freshness guarantee is provided.
+
+Each accepted scheduled invocation logs `job_started` and either `job_succeeded`
+or `job_failed` with its job name and elapsed milliseconds. Disabled collection
+logs `collection_skipped`. GTFS capture logs include the feed, capture identity,
+size and whether public publication completed; failures identify the collection
+or publication stage without logging upstream URLs or credentials. The schedule
+notification flush logs pending, dispatched, already sent and failed counts.

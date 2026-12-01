@@ -6,6 +6,7 @@ import { flushScheduleNotifications, publishCapture } from './publication';
 
 export async function poll(kind: 'schedule' | 'realtime', env: Env) {
   if (String(env.COLLECTION_ENABLED) !== 'true') {
+    console.log(JSON.stringify({ event: 'collection_skipped', job: kind }));
     return;
   }
   if (!env.LTA_DATAMALL_ACCOUNT_KEY) {
@@ -26,6 +27,7 @@ export async function poll(kind: 'schedule' | 'realtime', env: Env) {
   // Independent feeds continue after another feed fails. Only sanitized fields are logged.
   const outcomes = await Promise.all(
     datasets.map(async (dataset) => {
+      let stage: 'collection' | 'publication' = 'collection';
       try {
         const capture = await collect(
           dataset,
@@ -33,6 +35,7 @@ export async function poll(kind: 'schedule' | 'realtime', env: Env) {
           env.SNAPSHOTS,
         );
         if (String(env.GTFS_PUBLICATION_ENABLED) === 'true') {
+          stage = 'publication';
           await publishCapture(capture, env.SNAPSHOTS, env.GTFS_PUBLIC);
         }
         console.log(
@@ -42,12 +45,17 @@ export async function poll(kind: 'schedule' | 'realtime', env: Env) {
             capture_id: capture.capture_id,
             sha256: capture.sha256,
             byte_length: capture.byte_length,
+            published: String(env.GTFS_PUBLICATION_ENABLED) === 'true',
           }),
         );
         return true;
       } catch {
         console.error(
-          JSON.stringify({ event: 'capture_failure', feed_kind: dataset.kind }),
+          JSON.stringify({
+            event: 'capture_failure',
+            feed_kind: dataset.kind,
+            stage,
+          }),
         );
         return false;
       }

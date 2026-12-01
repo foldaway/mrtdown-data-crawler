@@ -51,10 +51,26 @@ export function createApp(options: AppOptions) {
       if (!options.enabled) return c.body(null, 503);
       if (active.has(job)) return c.body(null, 429, { 'Retry-After': '30' });
       active.add(job);
+      const started = performance.now();
+      console.log(JSON.stringify({ event: 'job_started', job }));
       try {
         await options.run(job);
+        console.log(
+          JSON.stringify({
+            event: 'job_succeeded',
+            job,
+            duration_ms: Math.round(performance.now() - started),
+          }),
+        );
         return c.body(null, 204);
       } catch {
+        console.error(
+          JSON.stringify({
+            event: 'job_failed',
+            job,
+            duration_ms: Math.round(performance.now() - started),
+          }),
+        );
         options.reportError(job);
         return c.body(null, 500);
       } finally {

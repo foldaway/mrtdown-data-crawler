@@ -23,7 +23,6 @@ const app = createApp({
   },
   reportError: (job) => {
     // Upstream errors can contain signed URLs, credentials or fetched content.
-    console.error(JSON.stringify({ event: 'job_failed', job }));
     Sentry.captureException(new Error(`Crawler job failed: ${job}`));
   },
 });

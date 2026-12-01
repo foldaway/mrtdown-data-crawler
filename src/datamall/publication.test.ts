@@ -75,6 +75,7 @@ describe('public GTFS handoff', () => {
     expect(JSON.parse(String(publicBucket.objects.get(key)))).toEqual(receipt);
   });
   it('retains failed notifications for retry and never notifies for partial publication', async () => {
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => {});
     const archive = bucket();
     const publicBucket = bucket();
     archive.objects.set(capture.archive_ref, new Uint8Array([80, 75, 3, 4]));
@@ -95,13 +96,26 @@ describe('public GTFS handoff', () => {
     await expect(
       flushScheduleNotifications(archive.r2, 'dummy', request),
     ).rejects.toThrow('notifications failed');
+    expect(JSON.parse(logs.mock.lastCall?.[0])).toMatchObject({
+      event: 'schedule_notifications_result',
+      pending: 1,
+      dispatched: 0,
+      failed: 1,
+    });
     expect(archive.objects.has(`notifications/pending/${hash}.json`)).toBe(
       true,
     );
     await flushScheduleNotifications(archive.r2, 'dummy', request);
+    expect(JSON.parse(logs.mock.lastCall?.[0])).toMatchObject({
+      event: 'schedule_notifications_result',
+      pending: 1,
+      dispatched: 1,
+      failed: 0,
+    });
     expect(archive.objects.has(`notifications/pending/${hash}.json`)).toBe(
       false,
     );
+    logs.mockRestore();
   });
   it('does not publish arbitrary datasets or trigger canonical ingestion for realtime files', async () => {
     const archive = bucket();

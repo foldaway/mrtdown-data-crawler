@@ -128,6 +128,31 @@ it('returns failures for retry and releases the active-job guard', async () => {
   expect((await handle(signedRequest())).status).toBe(204);
 });
 
+it('logs one sanitized result for each accepted job attempt', async () => {
+  const logs = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { handle, run } = setup();
+    run.mockRejectedValueOnce(new Error('signed-url-secret'));
+    expect((await handle(signedRequest())).status).toBe(500);
+    expect((await handle(signedRequest())).status).toBe(204);
+    expect(logs.mock.calls.map(([entry]) => JSON.parse(entry).event)).toEqual([
+      'job_started',
+      'job_started',
+      'job_succeeded',
+    ]);
+    const failure = JSON.parse(errors.mock.calls[0][0]);
+    expect(failure).toMatchObject({ event: 'job_failed', job: 'realtime' });
+    expect(failure.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain(
+      'signed-url-secret',
+    );
+  } finally {
+    logs.mockRestore();
+    errors.mockRestore();
+  }
+});
+
 it('keeps routing exact and accepts only POST for known jobs', async () => {
   const { handle, run } = setup();
   for (const path of [
