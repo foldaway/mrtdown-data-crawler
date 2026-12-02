@@ -82,12 +82,16 @@ inside GTFS code. No direct-JSON collector is implemented yet.
 `publication.ts` copies only known GTFS datasets into the separate `GTFS_PUBLIC`
 bucket when explicitly enabled. It adds the actual Singapore Open Data Licence
 link, access-date attribution and an independent historical-snapshot notice at
-`/index.html`. An object hash identifies its public capture receipt. Conditional
-receipt creation prevents a repeated acquisition from replacing original
-provenance. The existing private capture schema remains unchanged.
+`/index.html`. The hash-keyed public capture receipt retains the first acquisition
+and cannot be replaced. Every successful schedule acquisition also gets an
+immutable public observation receipt keyed by its capture ID; it retains the
+actual retrieval time and exact ZIP hash even when the bytes repeat. The existing
+private capture schema remains unchanged.
 
 Schedule notification uses GitHub `gtfs_capture` repository dispatch after
-publication completes. A private pending/sent outbox is keyed by schedule hash;
+publication completes. A private pending/sent outbox is keyed by schedule hash
+and capture ID; each acquisition dispatches its observation receipt. An open
+downstream review can absorb repeat observations of the same ZIP;
 failed notifications are retried, and crashes can produce safe duplicate
 inspections. No full blobs, credentials or signed LTA links enter the dispatch.
 Alerts/trip updates do not dispatch to canonical ingestion.
